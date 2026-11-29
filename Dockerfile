@@ -18,6 +18,7 @@ COPY --from=builder /app/target/release/kafkaloom /usr/local/bin/kafkaloom
 ENV KAFKALOOM_HOST=0.0.0.0
 ENV KAFKALOOM_PORT=8080
 ENV KAFKALOOM_CONFIG=/data/clusters.json
+ENV KAFKALOOM_USERS=/data/users.json
 
 VOLUME ["/data"]
 EXPOSE 8080

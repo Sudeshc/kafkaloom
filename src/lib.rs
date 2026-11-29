@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 pub mod api;
+pub mod auth;
 pub mod config_store;
 pub mod demo;
 pub mod error;

@@ -4,6 +4,15 @@
 
 ## Key Capabilities
 
+- **Application User Authentication & RBAC**
+  - Built-in user login with **PBKDF2-HMAC-SHA256** salted password hashing (210,000 iterations), constant-time verification, and `HttpOnly; SameSite=Lax` sliding 24-hour session cookies (plus `Authorization: Bearer` header support).
+  - Guided **First-Run Admin Setup** screen on initial launch (or headless bootstrap via `--admin-user` / `--admin-password` / `KAFKALOOM_ADMIN_*` env vars).
+  - Three RBAC roles:
+    - **Admin** — full access including User Management and Cluster Connection configuration.
+    - **Operator** — full operational read/write access (topics, produce, clear/purge messages, offset resets, configs, Schema Registry, Kafka Connect).
+    - **Viewer** — strictly read-only across all clusters and resources.
+  - Self-service **Change Password** (revokes other sessions) and an Admin **Users & Access** UI to create, edit, disable, reset passwords for, or delete users.
+  - Pass `--no-auth` (`KAFKALOOM_NO_AUTH=true`) if you prefer anonymous local-only access.
 - **Multi-Provider Connections & Authentication**
   - First-class provider presets: Apache Kafka (KRaft & ZooKeeper), Confluent Cloud, Confluent Platform, AWS MSK, Redpanda, Aiven for Kafka, Azure Event Hubs, Upstash Kafka, Strimzi, Demo Sandbox, and Custom Kafka.
   - Native pure-Rust TLS / mTLS (custom CA, client cert & private key PEM, SNI override) via `rustls`.
@@ -74,6 +83,10 @@ docker run -p 8080:8080 -v kafkaloom-data:/data kafkaloom
 | `--host` | `KAFKALOOM_HOST` | `127.0.0.1` | Bind address (`0.0.0.0` for containers/LAN) |
 | `-p, --port` | `KAFKALOOM_PORT` | `8080` | HTTP/WebSocket port (`0` for ephemeral) |
 | `-c, --config` | `KAFKALOOM_CONFIG` | OS config dir | Path to `clusters.json` profile store |
+| `--users` | `KAFKALOOM_USERS` | OS config dir | Path to `users.json` user & RBAC store |
+| `--no-auth` | `KAFKALOOM_NO_AUTH` | `false` | Disable user login (anonymous local mode) |
+| `--admin-user` | `KAFKALOOM_ADMIN_USER` | — | Headless bootstrap initial admin username |
+| `--admin-password` | `KAFKALOOM_ADMIN_PASSWORD` | — | Headless bootstrap initial admin password (min 8 chars) |
 | `--open` | `KAFKALOOM_OPEN` | `false` | Open Kafkaloom in default browser on launch |
 | `--desktop` | `KAFKALOOM_DESKTOP` | `false` | Launch frameless desktop app window |
 | `--read-only` | `KAFKALOOM_READ_ONLY` | `false` | Block all mutating operations globally |

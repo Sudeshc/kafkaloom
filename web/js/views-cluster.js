@@ -457,7 +457,7 @@ export async function renderBrokers(ctx) {
 // ---------------------------------------------------------------------------
 
 export async function renderClusters(ctx) {
-  const { container, clusters, presets, reloadClusters, selectCluster, openModal, closeModal, toast } = ctx;
+  const { container, clusters, presets, reloadClusters, selectCluster, openModal, closeModal, toast, isAdmin } = ctx;
 
   container.innerHTML = `
     <div class="toolbar">
@@ -466,7 +466,7 @@ export async function renderClusters(ctx) {
       </div>
       <div class="toolbar-group">
         <button id="btnExportProfiles" class="btn btn-secondary btn-sm">↓ Export JSON</button>
-        <button id="btnNewCluster" class="btn btn-sm">+ Add Cluster</button>
+        ${isAdmin ? '<button id="btnNewCluster" class="btn btn-sm">+ Add Cluster</button>' : ''}
       </div>
     </div>
 
@@ -493,8 +493,8 @@ export async function renderClusters(ctx) {
             <div style="display:flex; gap:6px; flex-wrap:wrap">
               <button class="btn btn-sm btn-use" data-id="${esc(c.id)}">Open</button>
               <button class="btn btn-secondary btn-sm btn-test" data-id="${esc(c.id)}">Test</button>
-              <button class="btn btn-secondary btn-sm btn-edit" data-id="${esc(c.id)}">Edit</button>
-              <button class="btn btn-danger btn-sm btn-del" data-id="${esc(c.id)}">Delete</button>
+              ${isAdmin ? `<button class="btn btn-secondary btn-sm btn-edit" data-id="${esc(c.id)}">Edit</button>` : ''}
+              ${isAdmin ? `<button class="btn btn-danger btn-sm btn-del" data-id="${esc(c.id)}">Delete</button>` : ''}
             </div>
           </div>
         </div>
@@ -502,7 +502,8 @@ export async function renderClusters(ctx) {
     </div>
   `;
 
-  container.querySelector('#btnNewCluster').onclick = () => openClusterWizard(ctx, null);
+  const btnNew = container.querySelector('#btnNewCluster');
+  if (btnNew) btnNew.onclick = () => openClusterWizard(ctx, null);
   container.querySelector('#btnExportProfiles').onclick = () => {
     downloadFile('kafkaloom-clusters.json', JSON.stringify(clusters, null, 2));
     toast('Exported cluster profiles JSON', 'ok');

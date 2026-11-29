@@ -3,6 +3,7 @@
 
 use clap::Parser;
 use kafkaloom::api::{AppState, build_router};
+use kafkaloom::auth::AuthManager;
 use kafkaloom::config_store::ConfigStore;
 use kafkaloom::demo::DemoCluster;
 use std::net::SocketAddr;
@@ -28,6 +29,22 @@ struct Cli {
     /// Path to cluster profiles JSON file
     #[arg(short, long, env = "KAFKALOOM_CONFIG")]
     config: Option<PathBuf>,
+
+    /// Path to app users JSON file
+    #[arg(long, env = "KAFKALOOM_USERS")]
+    users: Option<PathBuf>,
+
+    /// Disable user authentication (allow anonymous local access)
+    #[arg(long, env = "KAFKALOOM_NO_AUTH", default_value_t = false)]
+    no_auth: bool,
+
+    /// Bootstrap initial admin username on first run (requires --admin-password)
+    #[arg(long, env = "KAFKALOOM_ADMIN_USER")]
+    admin_user: Option<String>,
+
+    /// Bootstrap initial admin password on first run (min 8 chars)
+    #[arg(long, env = "KAFKALOOM_ADMIN_PASSWORD")]
+    admin_password: Option<String>,
 
     /// Open Kafkaloom automatically in your browser
     #[arg(long, env = "KAFKALOOM_OPEN", default_value_t = false)]
@@ -59,8 +76,18 @@ async fn main() -> anyhow::Result<()> {
     let store = ConfigStore::load_or_init(cli.config, !cli.no_demo)?;
     let config_path = store.config_path().display().to_string();
 
+    let bootstrap_admin = match (cli.admin_user, cli.admin_password) {
+        (Some(u), Some(p)) if !u.trim().is_empty() && !p.is_empty() => Some((u, p)),
+        _ => None,
+    };
+    let auth = AuthManager::load_or_init(!cli.no_auth, cli.users, bootstrap_admin)?;
+    let users_path = auth.users_path().display().to_string();
+    let auth_enabled = auth.enabled;
+    let setup_required = auth.setup_required().await;
+
     let state = Arc::new(AppState {
         store,
+        auth,
         demo: DemoCluster::new(),
         global_read_only: cli.read_only,
     });
@@ -82,6 +109,16 @@ async fn main() -> anyhow::Result<()> {
     println!("  ╚══════════════════════════════════════════════════════════╝");
     println!("  • UI & API : {url}");
     println!("  • Config   : {config_path}");
+    println!(
+        "  • Auth     : {}",
+        if !auth_enabled {
+            "Disabled (--no-auth)".to_string()
+        } else if setup_required {
+            format!("Enabled (first-run Admin setup on UI) · {users_path}")
+        } else {
+            format!("Enabled (RBAC) · {users_path}")
+        }
+    );
     println!(
         "  • Mode     : {}",
         if cli.read_only {

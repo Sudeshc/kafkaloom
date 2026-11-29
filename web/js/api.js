@@ -1,8 +1,14 @@
 // Copyright (c) 2026 Sudesh
 // SPDX-License-Identifier: MIT
 
+let unauthorizedHandler = null;
+export function setUnauthorizedHandler(fn) {
+  unauthorizedHandler = fn;
+}
+
 export async function apiFetch(path, options = {}) {
   const opts = {
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
     ...options,
   };
@@ -18,6 +24,9 @@ export async function apiFetch(path, options = {}) {
     data = text;
   }
   if (!resp.ok) {
+    if (resp.status === 401 && unauthorizedHandler && !path.startsWith('/auth/')) {
+      unauthorizedHandler();
+    }
     const msg = (data && data.error) ? data.error : `HTTP ${resp.status}: ${text || resp.statusText}`;
     throw new Error(msg);
   }

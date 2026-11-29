@@ -1,6 +1,11 @@
 // Copyright (c) 2026 Sudesh
 // SPDX-License-Identifier: MIT
 
+use crate::auth::{
+    AuthManager, ChangePasswordRequest, CreateUserRequest, LoginRequest, PublicUser,
+    SetupAdminRequest, UpdateUserRequest, build_session_cookie, clear_session_cookie,
+    extract_token_from_headers,
+};
 use crate::config_store::{ConfigStore, provider_presets};
 use crate::demo::DemoCluster;
 use crate::error::{AppError, AppResult};
@@ -16,8 +21,9 @@ use crate::models::{
     UpdateConnectorConfigRequest,
 };
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
-use axum::http::{StatusCode, Uri, header};
+use axum::extract::{Extension, Path, Query, Request, State};
+use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
@@ -37,9 +43,13 @@ struct WebAssets;
 
 pub struct AppState {
     pub store: ConfigStore,
+    pub auth: AuthManager,
     pub demo: DemoCluster,
     pub global_read_only: bool,
 }
+
+#[derive(Debug, Clone)]
+pub struct CurrentUser(pub Option<PublicUser>);
 
 impl AppState {
     async fn resolve_profile(&self, id: &str) -> AppResult<ClusterProfile> {
@@ -87,11 +97,21 @@ impl AppState {
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
-    let api = Router::new()
-        // System & Presets
+    let public_api = Router::new()
         .route("/health", get(health))
+        .route("/auth/status", get(auth_status))
+        .route("/auth/setup", post(auth_setup))
+        .route("/auth/login", post(auth_login))
+        .route("/auth/logout", post(auth_logout));
+
+    let protected_api = Router::new()
+        // Authenticated User & Admin User Management
+        .route("/auth/me", get(auth_me))
+        .route("/auth/change-password", post(auth_change_password))
+        .route("/users", get(list_users).post(create_user))
+        .route("/users/{id}", put(update_user).delete(delete_user))
+        // Presets & Cluster Profiles
         .route("/providers", get(get_providers))
-        // Cluster Profiles
         .route("/clusters", get(list_clusters).post(save_cluster))
         .route("/clusters/test", post(test_cluster_connection))
         .route(
@@ -204,7 +224,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/clusters/{id}/connect/{connect_name}/connectors/{name}/tasks/{task_id}/restart",
             post(connect_restart_task),
-        );
+        )
+        .layer(middleware::from_fn_with_state(state.clone(), require_auth));
+
+    let api = public_api.merge(protected_api);
 
     Router::new()
         .nest("/api", api)
@@ -212,6 +235,69 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .layer(CorsLayer::permissive())
         .layer(CompressionLayer::new())
         .with_state(state)
+}
+
+async fn require_auth(
+    State(st): State<Arc<AppState>>,
+    mut req: Request,
+    next: Next,
+) -> Result<Response, AppError> {
+    if !st.auth.enabled {
+        req.extensions_mut().insert(CurrentUser(None));
+        return Ok(next.run(req).await);
+    }
+
+    let token = extract_token_from_headers(req.headers())
+        .ok_or_else(|| AppError::Auth("Authentication required. Please sign in.".into()))?;
+    let user = st
+        .auth
+        .resolve_session(&token)
+        .await
+        .ok_or_else(|| AppError::Auth("Session expired or invalid. Please sign in again.".into()))?;
+
+    let raw_path = req.uri().path();
+    let path = raw_path.strip_prefix("/api").unwrap_or(raw_path);
+    let method = req.method();
+
+    // Admin-only routes: User management & cluster connection management mutations
+    if path.starts_with("/users") {
+        if !user.role.is_admin() {
+            return Err(AppError::Forbidden(
+                "Administrator role is required to manage users".into(),
+            ));
+        }
+    }
+    if (path == "/clusters" && method == Method::POST)
+        || (path.starts_with("/clusters/")
+            && !path.starts_with("/clusters/test")
+            && path.matches('/').count() == 2
+            && matches!(*method, Method::PUT | Method::DELETE))
+    {
+        if !user.role.is_admin() {
+            return Err(AppError::Forbidden(
+                "Administrator role is required to modify cluster connections".into(),
+            ));
+        }
+    }
+
+    // Viewer role is strictly read-only across all cluster operations
+    let is_mutating = matches!(
+        *method,
+        Method::POST | Method::PUT | Method::DELETE | Method::PATCH
+    );
+    if is_mutating
+        && path != "/auth/change-password"
+        && path != "/clusters/test"
+        && !user.role.can_write()
+    {
+        return Err(AppError::Forbidden(
+            "Viewer role is read-only; Operator or Admin role is required for write operations"
+                .into(),
+        ));
+    }
+
+    req.extensions_mut().insert(CurrentUser(Some(user)));
+    Ok(next.run(req).await)
 }
 
 async fn serve_static(uri: Uri) -> Response {
@@ -255,8 +341,147 @@ async fn health(State(st): State<Arc<AppState>>) -> Json<Value> {
         "app": "Kafkaloom",
         "version": env!("CARGO_PKG_VERSION"),
         "read_only": st.global_read_only,
+        "auth_enabled": st.auth.enabled,
+        "setup_required": st.auth.setup_required().await,
         "config_path": st.store.config_path().display().to_string(),
     }))
+}
+
+// ---------------------------------------------------------------------------
+// App Authentication & User Management Handlers
+// ---------------------------------------------------------------------------
+
+async fn auth_status(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Json<Value> {
+    if !st.auth.enabled {
+        return Json(json!({
+            "auth_enabled": false,
+            "setup_required": false,
+            "authenticated": true,
+            "user": null,
+        }));
+    }
+
+    let setup_required = st.auth.setup_required().await;
+    let user = match extract_token_from_headers(&headers) {
+        Some(tok) => st.auth.resolve_session(&tok).await,
+        None => None,
+    };
+
+    Json(json!({
+        "auth_enabled": true,
+        "setup_required": setup_required,
+        "authenticated": user.is_some(),
+        "user": user,
+    }))
+}
+
+async fn auth_setup(
+    State(st): State<Arc<AppState>>,
+    Json(req): Json<SetupAdminRequest>,
+) -> AppResult<Response> {
+    if !st.auth.enabled {
+        return Err(AppError::BadRequest(
+            "Authentication is disabled on this server".into(),
+        ));
+    }
+    let (user, token) = st.auth.setup_initial_admin(req).await?;
+    let mut resp = Json(json!({
+        "authenticated": true,
+        "user": user,
+        "token": token,
+    }))
+    .into_response();
+    resp.headers_mut().insert(
+        header::SET_COOKIE,
+        build_session_cookie(&token).parse().unwrap(),
+    );
+    Ok(resp)
+}
+
+async fn auth_login(
+    State(st): State<Arc<AppState>>,
+    Json(req): Json<LoginRequest>,
+) -> AppResult<Response> {
+    if !st.auth.enabled {
+        return Err(AppError::BadRequest(
+            "Authentication is disabled on this server".into(),
+        ));
+    }
+    let (user, token) = st.auth.login(req).await?;
+    let mut resp = Json(json!({
+        "authenticated": true,
+        "user": user,
+        "token": token,
+    }))
+    .into_response();
+    resp.headers_mut().insert(
+        header::SET_COOKIE,
+        build_session_cookie(&token).parse().unwrap(),
+    );
+    Ok(resp)
+}
+
+async fn auth_logout(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(tok) = extract_token_from_headers(&headers) {
+        st.auth.logout(&tok).await;
+    }
+    let mut resp = Json(json!({ "ok": true })).into_response();
+    resp.headers_mut()
+        .insert(header::SET_COOKIE, clear_session_cookie().parse().unwrap());
+    resp
+}
+
+async fn auth_me(Extension(CurrentUser(user)): Extension<CurrentUser>) -> Json<Value> {
+    Json(json!({ "user": user }))
+}
+
+async fn auth_change_password(
+    State(st): State<Arc<AppState>>,
+    Extension(CurrentUser(user)): Extension<CurrentUser>,
+    headers: HeaderMap,
+    Json(req): Json<ChangePasswordRequest>,
+) -> AppResult<Json<Value>> {
+    let u = user.ok_or_else(|| AppError::BadRequest("Authentication is disabled".into()))?;
+    let cur_tok = extract_token_from_headers(&headers);
+    st.auth
+        .change_own_password(&u.id, cur_tok.as_deref(), req)
+        .await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn list_users(State(st): State<Arc<AppState>>) -> Json<Vec<PublicUser>> {
+    Json(st.auth.list_users().await)
+}
+
+async fn create_user(
+    State(st): State<Arc<AppState>>,
+    Json(req): Json<CreateUserRequest>,
+) -> AppResult<Json<PublicUser>> {
+    Ok(Json(st.auth.create_user(req).await?))
+}
+
+async fn update_user(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateUserRequest>,
+) -> AppResult<Json<PublicUser>> {
+    Ok(Json(st.auth.update_user(&id, req).await?))
+}
+
+async fn delete_user(
+    State(st): State<Arc<AppState>>,
+    Extension(CurrentUser(acting)): Extension<CurrentUser>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let acting_id = acting.map(|u| u.id).unwrap_or_default();
+    st.auth.delete_user(&id, &acting_id).await?;
+    Ok(Json(json!({ "deleted": id })))
 }
 
 async fn get_providers() -> Json<Value> {

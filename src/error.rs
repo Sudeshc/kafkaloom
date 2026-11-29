@@ -26,6 +26,12 @@ pub enum AppError {
     #[error("Authentication/TLS error: {0}")]
     Auth(String),
 
+    #[error("Forbidden: {0}")]
+    Forbidden(String),
+
+    #[error("Conflict: {0}")]
+    Conflict(String),
+
     #[error("Upstream service error: {0}")]
     Upstream(String),
 
@@ -47,6 +53,8 @@ impl IntoResponse for AppError {
             AppError::ReadOnly(_) => (StatusCode::FORBIDDEN, "READ_ONLY"),
             AppError::Kafka(_) => (StatusCode::BAD_GATEWAY, "KAFKA_ERROR"),
             AppError::Auth(_) => (StatusCode::UNAUTHORIZED, "AUTH_ERROR"),
+            AppError::Forbidden(_) => (StatusCode::FORBIDDEN, "FORBIDDEN"),
+            AppError::Conflict(_) => (StatusCode::CONFLICT, "CONFLICT"),
             AppError::Upstream(_) => (StatusCode::BAD_GATEWAY, "UPSTREAM_ERROR"),
             AppError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR"),
         };

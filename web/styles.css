@@ -330,3 +330,29 @@ pre.code-block {
 .breadcrumb { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; font-size: 13px; }
 .breadcrumb a { color: var(--accent); cursor: pointer; text-decoration: none; font-weight: 600; }
 .breadcrumb a:hover { text-decoration: underline; }
+
+/* Auth Gate & User Controls */
+.auth-screen {
+  position: fixed; inset: 0; z-index: 150;
+  background: radial-gradient(circle at 20% 20%, rgba(99, 102, 241, 0.18), transparent 45%),
+              radial-gradient(circle at 80% 80%, rgba(6, 182, 212, 0.14), transparent 45%),
+              var(--bg);
+  display: flex; align-items: center; justify-content: center; padding: 24px;
+}
+.auth-card {
+  width: 100%; max-width: 430px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  padding: 28px 26px 24px;
+}
+.auth-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+.auth-brand h2 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
+.auth-brand p { margin: 2px 0 0; font-size: 12.5px; }
+.user-controls { display: inline-flex; align-items: center; gap: 6px; padding-left: 8px; border-left: 1px solid var(--border); }
+.user-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  background: var(--bg-card); border: 1px solid var(--border);
+}

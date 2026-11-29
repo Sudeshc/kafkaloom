@@ -77,6 +77,9 @@
         <button class="nav-item" data-view="clusters">
           <span class="nav-ic">⚙</span><span>Connections</span>
         </button>
+        <button class="nav-item hidden" id="navUsers" data-view="users">
+          <span class="nav-ic">👤</span><span>Users &amp; Access</span>
+        </button>
       </nav>
 
       <div class="sidebar-footer">
@@ -97,6 +100,11 @@
           <span id="providerPill" class="pill pill-accent"></span>
           <button id="btnRefresh" class="btn btn-secondary btn-sm" title="Refresh (R)">↻ Refresh</button>
           <button id="btnTheme" class="btn btn-icon" title="Toggle Dark/Light Theme">◐</button>
+          <div id="userControls" class="user-controls hidden">
+            <span id="userChip" class="user-chip"></span>
+            <button id="btnChangePass" class="btn btn-secondary btn-xs" title="Change Password">🔑</button>
+            <button id="btnLogout" class="btn btn-secondary btn-xs" title="Sign Out">Sign Out</button>
+          </div>
         </div>
       </header>
 
@@ -117,6 +125,9 @@
       <div id="modalFooter" class="modal-footer"></div>
     </div>
   </div>
+
+  <!-- Auth Gate Overlay -->
+  <div id="authScreen" class="auth-screen hidden"></div>
 
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
