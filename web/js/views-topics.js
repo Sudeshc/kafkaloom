@@ -231,6 +231,7 @@ async function renderTopicDetail(ctx, topicName) {
       <span class="pill pill-neutral">${detail.partition_count} partitions</span>
       <span class="pill pill-neutral">RF ${detail.replication_factor}</span>
       <span class="pill pill-accent num">${formatNum(detail.total_messages)} msgs</span>
+      ${ctx.profile?.pii_masking?.enabled ? '<span class="pill pill-warn">⛨ PII Masking Active</span>' : ''}
     </div>
 
     <div class="tabs" id="topicTabs">

@@ -44,8 +44,18 @@ pub struct StoredUser {
     pub password_salt: String,
     pub password_hash: String,
     pub enabled: bool,
+    /// Optional per-cluster RBAC allowlist; empty means access to all clusters.
+    #[serde(default)]
+    pub allowed_clusters: Vec<String>,
+    /// Auth provider source: "local" or "oidc".
+    #[serde(default = "default_auth_source")]
+    pub auth_source: String,
     pub created_at: DateTime<Utc>,
     pub last_login_at: Option<DateTime<Utc>>,
+}
+
+fn default_auth_source() -> String {
+    "local".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,8 +65,21 @@ pub struct PublicUser {
     pub display_name: String,
     pub role: UserRole,
     pub enabled: bool,
+    #[serde(default)]
+    pub allowed_clusters: Vec<String>,
+    #[serde(default = "default_auth_source")]
+    pub auth_source: String,
     pub created_at: DateTime<Utc>,
     pub last_login_at: Option<DateTime<Utc>>,
+}
+
+impl PublicUser {
+    pub fn can_access_cluster(&self, cluster_id: &str) -> bool {
+        if self.role.is_admin() || self.allowed_clusters.is_empty() {
+            return true;
+        }
+        self.allowed_clusters.iter().any(|c| c == cluster_id)
+    }
 }
 
 impl From<&StoredUser> for PublicUser {
@@ -67,6 +90,8 @@ impl From<&StoredUser> for PublicUser {
             display_name: u.display_name.clone(),
             role: u.role,
             enabled: u.enabled,
+            allowed_clusters: u.allowed_clusters.clone(),
+            auth_source: u.auth_source.clone(),
             created_at: u.created_at,
             last_login_at: u.last_login_at,
         }
@@ -100,6 +125,8 @@ pub struct CreateUserRequest {
     pub display_name: Option<String>,
     pub password: String,
     pub role: UserRole,
+    #[serde(default)]
+    pub allowed_clusters: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -112,6 +139,8 @@ pub struct UpdateUserRequest {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub password: Option<String>,
+    #[serde(default)]
+    pub allowed_clusters: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -287,11 +316,45 @@ impl AuthManager {
             .display_name
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| uname.to_string());
-        let user = make_stored_user(uname.to_string(), display, req.role, &req.password);
+        let mut user = make_stored_user(uname.to_string(), display, req.role, &req.password);
+        user.allowed_clusters = req.allowed_clusters;
         let pub_user = PublicUser::from(&user);
         guard.push(user);
         persist_users(&self.users_path, &guard)?;
         Ok(pub_user)
+    }
+
+    pub async fn login_or_provision_oidc(
+        &self,
+        username: String,
+        display_name: String,
+        role: UserRole,
+    ) -> AppResult<(PublicUser, String)> {
+        let mut guard = self.users.write().await;
+        let pub_user = if let Some(existing) = guard
+            .iter_mut()
+            .find(|u| u.username.eq_ignore_ascii_case(&username))
+        {
+            if !existing.enabled {
+                return Err(AppError::Auth("This user account has been disabled".into()));
+            }
+            existing.display_name = display_name;
+            existing.last_login_at = Some(Utc::now());
+            PublicUser::from(&*existing)
+        } else {
+            let mut rnd = [0u8; 24];
+            rand::rng().fill_bytes(&mut rnd);
+            let mut user = make_stored_user(username, display_name, role, &B64URL.encode(rnd));
+            user.auth_source = "oidc".to_string();
+            user.last_login_at = Some(Utc::now());
+            let pu = PublicUser::from(&user);
+            guard.push(user);
+            pu
+        };
+        persist_users(&self.users_path, &guard)?;
+        drop(guard);
+        let token = self.create_session(&pub_user.id).await;
+        Ok((pub_user, token))
     }
 
     pub async fn update_user(
@@ -328,6 +391,9 @@ impl AuthManager {
         }
         target.role = next_role;
         target.enabled = next_enabled;
+        if let Some(clusters) = req.allowed_clusters {
+            target.allowed_clusters = clusters;
+        }
 
         let mut revoke_sessions = !next_enabled;
         if let Some(new_pw) = req.password.filter(|p| !p.is_empty()) {
@@ -509,6 +575,8 @@ fn make_stored_user(
         password_salt: salt,
         password_hash: hash,
         enabled: true,
+        allowed_clusters: vec![],
+        auth_source: "local".to_string(),
         created_at: Utc::now(),
         last_login_at: None,
     }

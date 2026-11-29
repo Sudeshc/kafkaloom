@@ -161,6 +161,7 @@ pub fn default_demo_profile() -> ClusterProfile {
         read_only: false,
         request_timeout_ms: 10_000,
         tags: vec!["sandbox".to_string(), "kraft".to_string()],
+        pii_masking: Default::default(),
     }
 }
 
@@ -186,6 +187,7 @@ pub fn default_local_docker_profile() -> ClusterProfile {
         read_only: false,
         request_timeout_ms: 10_000,
         tags: vec!["local".to_string(), "docker".to_string()],
+        pii_masking: Default::default(),
     }
 }
 

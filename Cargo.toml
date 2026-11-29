@@ -26,6 +26,7 @@ mime_guess = "2.0"
 
 # Pure-Rust Kafka binary wire protocol (no librdkafka/C dependencies required)
 kafka-protocol = { version = "0.18", default-features = false, features = ["client", "broker", "gzip", "snappy"] }
+apache-avro = "0.23"
 bytes = "1.10"
 indexmap = "2.8"
 
@@ -60,6 +61,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 dirs = "6.0"
 open = "5.3"
+regex = "1.11"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

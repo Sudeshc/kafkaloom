@@ -1,17 +1,20 @@
 // Copyright (c) 2026 Sudesh
 // SPDX-License-Identifier: MIT
 
+use crate::audit::{AuditEvent, AuditLogger, AuditQuery, infer_audit_action};
 use crate::auth::{
     AuthManager, ChangePasswordRequest, CreateUserRequest, LoginRequest, PublicUser,
     SetupAdminRequest, UpdateUserRequest, build_session_cookie, clear_session_cookie,
     extract_token_from_headers,
 };
+use crate::avro_decode::enrich_avro_messages;
 use crate::config_store::{ConfigStore, provider_presets};
 use crate::demo::DemoCluster;
 use crate::error::{AppError, AppResult};
 use crate::integrations::kafka_connect::KafkaConnectClient;
 use crate::integrations::schema_registry::SchemaRegistryClient;
 use crate::kafka::KafkaClient;
+use crate::masking::mask_messages;
 use crate::models::{
     AclEntry, AlterConfigRequest, AlterQuotaRequest, AlterReassignmentsRequest, ClusterProfile,
     CompatibilityCheckRequest, ConnectionTestResult, CreateConnectorRequest,
@@ -20,11 +23,12 @@ use crate::models::{
     RegisterSchemaRequest, ResetOffsetsRequest, UpdateCompatibilityRequest,
     UpdateConnectorConfigRequest,
 };
+use crate::oidc::OidcManager;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Extension, Path, Query, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
@@ -44,6 +48,8 @@ struct WebAssets;
 pub struct AppState {
     pub store: ConfigStore,
     pub auth: AuthManager,
+    pub audit: AuditLogger,
+    pub oidc: OidcManager,
     pub demo: DemoCluster,
     pub global_read_only: bool,
 }
@@ -102,14 +108,17 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/auth/status", get(auth_status))
         .route("/auth/setup", post(auth_setup))
         .route("/auth/login", post(auth_login))
-        .route("/auth/logout", post(auth_logout));
+        .route("/auth/logout", post(auth_logout))
+        .route("/auth/oidc/login", get(auth_oidc_login))
+        .route("/auth/oidc/callback", get(auth_oidc_callback));
 
     let protected_api = Router::new()
-        // Authenticated User & Admin User Management
+        // Authenticated User, Admin User Management & Audit Log
         .route("/auth/me", get(auth_me))
         .route("/auth/change-password", post(auth_change_password))
         .route("/users", get(list_users).post(create_user))
         .route("/users/{id}", put(update_user).delete(delete_user))
+        .route("/audit", get(get_audit_log).delete(clear_audit_log))
         // Presets & Cluster Profiles
         .route("/providers", get(get_providers))
         .route("/clusters", get(list_clusters).post(save_cluster))
@@ -242,9 +251,40 @@ async fn require_auth(
     mut req: Request,
     next: Next,
 ) -> Result<Response, AppError> {
+    let raw_path = req.uri().path().to_string();
+    let path = raw_path
+        .strip_prefix("/api")
+        .unwrap_or(&raw_path)
+        .to_string();
+    let method_str = req.method().to_string();
+    let is_mutating = matches!(
+        *req.method(),
+        Method::POST | Method::PUT | Method::DELETE | Method::PATCH
+    );
+
     if !st.auth.enabled {
         req.extensions_mut().insert(CurrentUser(None));
-        return Ok(next.run(req).await);
+        let resp = next.run(req).await;
+        if is_mutating && path != "/clusters/test" {
+            let (action, cluster_id) = infer_audit_action(&method_str, &path);
+            let status = resp.status().as_u16();
+            st.audit
+                .record(AuditEvent {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: chrono::Utc::now(),
+                    username: "anonymous".into(),
+                    role: "local".into(),
+                    action,
+                    method: method_str,
+                    path,
+                    cluster_id,
+                    status_code: status,
+                    outcome: if status < 400 { "success" } else { "error" }.into(),
+                    details: None,
+                })
+                .await;
+        }
+        return Ok(resp);
     }
 
     let token = extract_token_from_headers(req.headers())
@@ -255,15 +295,36 @@ async fn require_auth(
         .await
         .ok_or_else(|| AppError::Auth("Session expired or invalid. Please sign in again.".into()))?;
 
-    let raw_path = req.uri().path();
-    let path = raw_path.strip_prefix("/api").unwrap_or(raw_path);
-    let method = req.method();
+    let method = req.method().clone();
+    let role_str = format!("{:?}", user.role).to_lowercase();
 
-    // Admin-only routes: User management & cluster connection management mutations
-    if path.starts_with("/users") {
+    // Helper to record denied access attempts
+    let record_denied = |action: &str, cluster_id: Option<String>, reason: &str| {
+        let ev = AuditEvent {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now(),
+            username: user.username.clone(),
+            role: role_str.clone(),
+            action: action.to_string(),
+            method: method_str.clone(),
+            path: path.clone(),
+            cluster_id,
+            status_code: 403,
+            outcome: "denied".into(),
+            details: Some(reason.to_string()),
+        };
+        ev
+    };
+
+    // Admin-only routes: User management, Audit Log & cluster connection mutations
+    if path.starts_with("/users") || path.starts_with("/audit") {
         if !user.role.is_admin() {
+            let (act, cid) = infer_audit_action(&method_str, &path);
+            st.audit
+                .record(record_denied(&act, cid, "Admin role required"))
+                .await;
             return Err(AppError::Forbidden(
-                "Administrator role is required to manage users".into(),
+                "Administrator role is required for this endpoint".into(),
             ));
         }
     }
@@ -271,33 +332,86 @@ async fn require_auth(
         || (path.starts_with("/clusters/")
             && !path.starts_with("/clusters/test")
             && path.matches('/').count() == 2
-            && matches!(*method, Method::PUT | Method::DELETE))
+            && matches!(method, Method::PUT | Method::DELETE))
     {
         if !user.role.is_admin() {
+            let (act, cid) = infer_audit_action(&method_str, &path);
+            st.audit
+                .record(record_denied(&act, cid, "Admin role required"))
+                .await;
             return Err(AppError::Forbidden(
                 "Administrator role is required to modify cluster connections".into(),
             ));
         }
     }
 
+    // Per-cluster RBAC enforcement
+    if let Some(rest) = path.strip_prefix("/clusters/") {
+        if let Some(cid) = rest.split('/').next() {
+            if !cid.is_empty() && cid != "test" && !user.can_access_cluster(cid) {
+                let (act, _) = infer_audit_action(&method_str, &path);
+                st.audit
+                    .record(record_denied(
+                        &act,
+                        Some(cid.to_string()),
+                        "Cluster not in user's allowed_clusters",
+                    ))
+                    .await;
+                return Err(AppError::Forbidden(format!(
+                    "Your account does not have permission to access cluster '{cid}'"
+                )));
+            }
+        }
+    }
+
     // Viewer role is strictly read-only across all cluster operations
-    let is_mutating = matches!(
-        *method,
-        Method::POST | Method::PUT | Method::DELETE | Method::PATCH
-    );
     if is_mutating
         && path != "/auth/change-password"
         && path != "/clusters/test"
         && !user.role.can_write()
     {
+        let (act, cid) = infer_audit_action(&method_str, &path);
+        st.audit
+            .record(record_denied(&act, cid, "Viewer role is read-only"))
+            .await;
         return Err(AppError::Forbidden(
             "Viewer role is read-only; Operator or Admin role is required for write operations"
                 .into(),
         ));
     }
 
+    let uname = user.username.clone();
     req.extensions_mut().insert(CurrentUser(Some(user)));
-    Ok(next.run(req).await)
+    let resp = next.run(req).await;
+
+    if is_mutating && path != "/clusters/test" {
+        let (action, cluster_id) = infer_audit_action(&method_str, &path);
+        let status = resp.status().as_u16();
+        st.audit
+            .record(AuditEvent {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: chrono::Utc::now(),
+                username: uname,
+                role: role_str,
+                action,
+                method: method_str,
+                path,
+                cluster_id,
+                status_code: status,
+                outcome: if status < 400 {
+                    "success"
+                } else if status == 403 {
+                    "denied"
+                } else {
+                    "error"
+                }
+                .into(),
+                details: None,
+            })
+            .await;
+    }
+
+    Ok(resp)
 }
 
 async fn serve_static(uri: Uri) -> Response {
@@ -375,7 +489,63 @@ async fn auth_status(
         "setup_required": setup_required,
         "authenticated": user.is_some(),
         "user": user,
+        "oidc": st.oidc.public_info(),
     }))
+}
+
+async fn auth_oidc_login(State(st): State<Arc<AppState>>) -> AppResult<Redirect> {
+    let url = st.oidc.start_authorize_url().await?;
+    Ok(Redirect::temporary(&url))
+}
+
+#[derive(Deserialize)]
+struct OidcCallbackQuery {
+    code: String,
+    state: String,
+}
+
+async fn auth_oidc_callback(
+    State(st): State<Arc<AppState>>,
+    Query(q): Query<OidcCallbackQuery>,
+) -> AppResult<Response> {
+    let identity = st.oidc.exchange_code(&q.code, &q.state).await?;
+    let (user, token) = st
+        .auth
+        .login_or_provision_oidc(identity.username, identity.display_name, identity.role)
+        .await?;
+    st.audit
+        .record(AuditEvent {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now(),
+            username: user.username.clone(),
+            role: format!("{:?}", user.role).to_lowercase(),
+            action: "auth.oidc_login".into(),
+            method: "GET".into(),
+            path: "/auth/oidc/callback".into(),
+            cluster_id: None,
+            status_code: 302,
+            outcome: "success".into(),
+            details: Some(st.oidc.public_info().provider_name),
+        })
+        .await;
+    let mut resp = Redirect::temporary("/").into_response();
+    resp.headers_mut().insert(
+        header::SET_COOKIE,
+        build_session_cookie(&token).parse().unwrap(),
+    );
+    Ok(resp)
+}
+
+async fn get_audit_log(
+    State(st): State<Arc<AppState>>,
+    Query(q): Query<AuditQuery>,
+) -> Json<Vec<AuditEvent>> {
+    Json(st.audit.query(&q).await)
+}
+
+async fn clear_audit_log(State(st): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    st.audit.clear().await?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn auth_setup(
@@ -388,6 +558,21 @@ async fn auth_setup(
         ));
     }
     let (user, token) = st.auth.setup_initial_admin(req).await?;
+    st.audit
+        .record(AuditEvent {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now(),
+            username: user.username.clone(),
+            role: "admin".into(),
+            action: "auth.setup_admin".into(),
+            method: "POST".into(),
+            path: "/auth/setup".into(),
+            cluster_id: None,
+            status_code: 200,
+            outcome: "success".into(),
+            details: None,
+        })
+        .await;
     let mut resp = Json(json!({
         "authenticated": true,
         "user": user,
@@ -410,7 +595,43 @@ async fn auth_login(
             "Authentication is disabled on this server".into(),
         ));
     }
-    let (user, token) = st.auth.login(req).await?;
+    let attempted_user = req.username.clone();
+    let (user, token) = match st.auth.login(req).await {
+        Ok(ok) => ok,
+        Err(e) => {
+            st.audit
+                .record(AuditEvent {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    timestamp: chrono::Utc::now(),
+                    username: attempted_user,
+                    role: "unknown".into(),
+                    action: "auth.login".into(),
+                    method: "POST".into(),
+                    path: "/auth/login".into(),
+                    cluster_id: None,
+                    status_code: 401,
+                    outcome: "denied".into(),
+                    details: Some(e.to_string()),
+                })
+                .await;
+            return Err(e);
+        }
+    };
+    st.audit
+        .record(AuditEvent {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now(),
+            username: user.username.clone(),
+            role: format!("{:?}", user.role).to_lowercase(),
+            action: "auth.login".into(),
+            method: "POST".into(),
+            path: "/auth/login".into(),
+            cluster_id: None,
+            status_code: 200,
+            outcome: "success".into(),
+            details: None,
+        })
+        .await;
     let mut resp = Json(json!({
         "authenticated": true,
         "user": user,
@@ -488,8 +709,19 @@ async fn get_providers() -> Json<Value> {
     Json(json!(provider_presets()))
 }
 
-async fn list_clusters(State(st): State<Arc<AppState>>) -> Json<Vec<ClusterProfile>> {
-    Json(st.store.list().await)
+async fn list_clusters(
+    State(st): State<Arc<AppState>>,
+    Extension(CurrentUser(user)): Extension<CurrentUser>,
+) -> Json<Vec<ClusterProfile>> {
+    let all = st.store.list().await;
+    let filtered = match user {
+        Some(u) => all
+            .into_iter()
+            .filter(|c| u.can_access_cluster(&c.id))
+            .collect(),
+        None => all,
+    };
+    Json(filtered)
 }
 
 async fn get_cluster(
@@ -795,16 +1027,19 @@ async fn fetch_messages(
     Query(query): Query<FetchMessagesQuery>,
 ) -> AppResult<Json<Value>> {
     let profile = st.resolve_profile(&id).await?;
-    if profile.provider == ProviderKind::Demo {
-        return Ok(Json(json!(
-            st.demo.fetch_messages(&topic, &query).await?
-        )));
-    }
-    Ok(Json(json!(
-        KafkaClient::new(profile)
+    let mut messages = if profile.provider == ProviderKind::Demo {
+        st.demo.fetch_messages(&topic, &query).await?
+    } else {
+        let mut msgs = KafkaClient::new(profile.clone())
             .fetch_messages(&topic, &query)
-            .await?
-    )))
+            .await?;
+        if let Ok(sr) = st.schema_client(&profile) {
+            enrich_avro_messages(&mut msgs, &sr).await;
+        }
+        msgs
+    };
+    mask_messages(&mut messages, &profile.pii_masking);
+    Ok(Json(json!(messages)))
 }
 
 async fn produce_message(
@@ -895,7 +1130,7 @@ async fn handle_tail_ws(
             }
             _ = interval.tick() => {
                 if is_demo {
-                    if let Ok(msg) = st.demo.emit_live_message(&topic).await {
+                    if let Ok(mut msg) = st.demo.emit_live_message(&topic).await {
                         if q.partition.map(|p| p != msg.partition).unwrap_or(false) {
                             continue;
                         }
@@ -908,6 +1143,7 @@ async fn handle_tail_ws(
                                 continue;
                             }
                         }
+                        mask_messages(std::slice::from_mut(&mut msg), &profile.pii_masking);
                         let payload = json!({ "type": "message", "data": msg }).to_string();
                         if sender.send(WsMessage::Text(payload.into())).await.is_err() {
                             break;
@@ -925,6 +1161,10 @@ async fn handle_tail_ws(
                         key_filter: None,
                     };
                     if let Ok(mut msgs) = client.fetch_messages(&topic, &query).await {
+                        if let Ok(sr) = st.schema_client(&profile) {
+                            enrich_avro_messages(&mut msgs, &sr).await;
+                        }
+                        mask_messages(&mut msgs, &profile.pii_masking);
                         msgs.sort_by_key(|m| (m.partition, m.offset));
                         for msg in msgs {
                             let last = *seen_offsets.get(&msg.partition).unwrap_or(&-1);

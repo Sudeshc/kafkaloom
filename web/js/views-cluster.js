@@ -489,6 +489,7 @@ export async function renderClusters(ctx) {
               ${c.sasl?.mechanism && c.sasl.mechanism !== 'none' ? `<span class="pill pill-accent">${esc(c.sasl.mechanism.toUpperCase())}</span>` : ''}
               ${c.schema_registry?.url ? '<span class="pill pill-ok">Schema Registry</span>' : ''}
               ${(c.kafka_connect || []).length ? `<span class="pill pill-ok">${c.kafka_connect.length} Connect</span>` : ''}
+              ${c.pii_masking?.enabled ? '<span class="pill pill-warn">PII Masked</span>' : ''}
             </div>
             <div style="display:flex; gap:6px; flex-wrap:wrap">
               <button class="btn btn-sm btn-use" data-id="${esc(c.id)}">Open</button>
@@ -715,10 +716,23 @@ export function openClusterWizard(ctx, existing = null) {
           </div>
           <div class="form-group">
             <label class="form-label">Cluster Accent &amp; Safety</label>
-            <div style="display:flex; align-items:center; gap:12px; padding-top:4px">
+            <div style="display:flex; align-items:center; gap:12px; padding-top:4px; flex-wrap:wrap">
               <input id="wColor" type="color" value="${esc(p.color || '#6366f1')}" style="width:36px;height:28px;border:0;background:none;cursor:pointer" />
-              <label class="checkbox-row"><input type="checkbox" id="wReadOnly" ${p.read_only ? 'checked' : ''} /> Read-Only Mode</label>
+              <label class="checkbox-row"><input type="checkbox" id="wReadOnly" ${p.read_only ? 'checked' : ''} /> Read-Only</label>
+              <label class="checkbox-row"><input type="checkbox" id="wPiiEnabled" ${p.pii_masking?.enabled ? 'checked' : ''} /> Mask PII Data</label>
             </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">PII Masking Mode</label>
+            <select id="wPiiMode" class="select">
+              <option value="partial" ${(p.pii_masking?.mode || 'partial') === 'partial' ? 'selected' : ''}>Partial (a***@domain.com / ****4242)</option>
+              <option value="redact" ${p.pii_masking?.mode === 'redact' ? 'selected' : ''}>Full Redact ([REDACTED])</option>
+              <option value="hash" ${p.pii_masking?.mode === 'hash' ? 'selected' : ''}>SHA-256 Hash (sha256:9f86d0...)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Custom PII Field Names (comma-separated; blank = default presets)</label>
+            <input id="wPiiFields" class="input mono" value="${esc((p.pii_masking?.field_names || []).join(','))}" placeholder="email,ssn,credit_card,password,token" />
           </div>
         </div>
       </div>
@@ -808,6 +822,12 @@ export function openClusterWizard(ctx, existing = null) {
           read_only: dlg.querySelector('#wReadOnly').checked,
           request_timeout_ms: 12000,
           tags: [],
+          pii_masking: {
+            enabled: dlg.querySelector('#wPiiEnabled').checked,
+            mode: dlg.querySelector('#wPiiMode').value,
+            field_names: dlg.querySelector('#wPiiFields').value.split(',').map((s) => s.trim()).filter(Boolean),
+            mask_common_patterns: true,
+          },
         };
       };
 

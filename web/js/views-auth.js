@@ -1,13 +1,13 @@
 // Copyright (c) 2026 Sudesh
 // SPDX-License-Identifier: MIT
 
-import { apiFetch, esc, formatTime } from './api.js';
+import { apiFetch, esc, formatTime, downloadFile } from './api.js';
 
 // ---------------------------------------------------------------------------
 // Full-Screen Login & First-Run Admin Setup Gate
 // ---------------------------------------------------------------------------
 
-export function renderAuthGate({ setupRequired, onAuthenticated }) {
+export function renderAuthGate({ setupRequired, oidc, onAuthenticated }) {
   const screen = document.getElementById('authScreen');
   screen.classList.remove('hidden');
 
@@ -133,6 +133,16 @@ export function renderAuthGate({ setupRequired, onAuthenticated }) {
           Sign In
         </button>
       </form>
+      ${oidc && oidc.enabled ? `
+        <div style="display:flex; align-items:center; gap:10px; margin:14px 0">
+          <div style="flex:1; height:1px; background:var(--border)"></div>
+          <span class="muted" style="font-size:11.5px">OR</span>
+          <div style="flex:1; height:1px; background:var(--border)"></div>
+        </div>
+        <a href="/api/auth/oidc/login" class="btn btn-secondary" style="width:100%; padding:10px; text-decoration:none">
+          🔐 Sign in with ${esc(oidc.provider_name || 'SSO')}
+        </a>
+      ` : ''}
       <div class="muted" style="text-align:center; font-size:11.5px; margin-top:14px">
         Protected with PBKDF2-HMAC-SHA256 &amp; HttpOnly session cookies
       </div>
@@ -223,7 +233,7 @@ export function openChangePasswordModal({ openModal, closeModal, toast }) {
 // ---------------------------------------------------------------------------
 
 export async function renderUsers(ctx) {
-  const { container, currentUser, openModal, closeModal, toast } = ctx;
+  const { container, currentUser, clusters, openModal, closeModal, toast } = ctx;
   const users = await apiFetch('/users');
 
   const roleBadge = (r) => {
@@ -232,11 +242,21 @@ export async function renderUsers(ctx) {
     return '<span class="pill pill-neutral">VIEWER</span>';
   };
 
+  const clusterCheckboxes = (selected = []) => {
+    if (!clusters || !clusters.length) return '<span class="muted">No clusters configured</span>';
+    return clusters.map((c) => `
+      <label class="checkbox-row" style="margin-right:12px">
+        <input type="checkbox" class="u-cluster-chk" value="${esc(c.id)}" ${selected.includes(c.id) ? 'checked' : ''} />
+        <span>${esc(c.name)}</span>
+      </label>
+    `).join('');
+  };
+
   container.innerHTML = `
     <div class="toolbar">
       <div class="toolbar-group">
         <span class="muted">
-          <strong>Admin</strong>: full access + users &amp; connections ·
+          <strong>Admin</strong>: full access + users &amp; audit ·
           <strong>Operator</strong>: read/write Kafka ops ·
           <strong>Viewer</strong>: read-only
         </span>
@@ -255,8 +275,8 @@ export async function renderUsers(ctx) {
               <th>Username</th>
               <th>Display Name</th>
               <th>Role</th>
+              <th>Cluster Scope</th>
               <th>Status</th>
-              <th>Created</th>
               <th>Last Login</th>
               <th></th>
             </tr>
@@ -266,12 +286,13 @@ export async function renderUsers(ctx) {
               <tr>
                 <td class="mono">
                   <strong>${esc(u.username)}</strong>
-                  ${currentUser && currentUser.id === u.id ? '<span class="pill pill-neutral" style="margin-left:6px">you</span>' : ''}
+                  ${u.auth_source === 'oidc' ? '<span class="pill pill-accent" style="margin-left:5px;font-size:10px">SSO</span>' : ''}
+                  ${currentUser && currentUser.id === u.id ? '<span class="pill pill-neutral" style="margin-left:5px">you</span>' : ''}
                 </td>
                 <td>${esc(u.display_name)}</td>
                 <td>${roleBadge(u.role)}</td>
+                <td class="mono" style="font-size:11.5px">${u.role === 'admin' || !(u.allowed_clusters || []).length ? '<span class="muted">All clusters</span>' : esc(u.allowed_clusters.join(', '))}</td>
                 <td>${u.enabled ? '<span class="pill pill-ok">Active</span>' : '<span class="pill pill-err">Disabled</span>'}</td>
-                <td class="mono muted" style="font-size:11.5px">${esc(formatTime(u.created_at))}</td>
                 <td class="mono muted" style="font-size:11.5px">${u.last_login_at ? esc(formatTime(u.last_login_at)) : 'Never'}</td>
                 <td style="text-align:right">
                   <button class="btn btn-secondary btn-xs btn-edit-u" data-id="${esc(u.id)}">Edit</button>
@@ -310,6 +331,10 @@ export async function renderUsers(ctx) {
             <label class="form-label">Initial Password (min 8 chars) *</label>
             <input id="cuPass" type="password" class="input" placeholder="••••••••" />
           </div>
+          <div class="form-group full">
+            <label class="form-label">Allowed Clusters (leave all unchecked for ALL clusters)</label>
+            <div style="display:flex; flex-wrap:wrap; gap:8px; padding-top:4px">${clusterCheckboxes([])}</div>
+          </div>
         </div>
       `,
       footer: `<button class="btn btn-secondary" id="cuCancel">Cancel</button><button class="btn" id="cuSave">Create User</button>`,
@@ -320,9 +345,10 @@ export async function renderUsers(ctx) {
           const display_name = dlg.querySelector('#cuDisplay').value.trim() || null;
           const role = dlg.querySelector('#cuRole').value;
           const password = dlg.querySelector('#cuPass').value;
+          const allowed_clusters = [...dlg.querySelectorAll('.u-cluster-chk:checked')].map((el) => el.value);
           if (!username || !password) return toast('Username and password are required', 'warn');
           try {
-            await apiFetch('/users', { method: 'POST', body: { username, display_name, role, password } });
+            await apiFetch('/users', { method: 'POST', body: { username, display_name, role, password, allowed_clusters } });
             closeModal();
             toast(`Created user "${username}" (${role})`, 'ok');
             renderUsers(ctx);
@@ -355,6 +381,10 @@ export async function renderUsers(ctx) {
               </select>
             </div>
             <div class="form-group full">
+              <label class="form-label">Allowed Clusters (unchecked = all clusters; Admins always have all)</label>
+              <div style="display:flex; flex-wrap:wrap; gap:8px; padding-top:4px">${clusterCheckboxes(u.allowed_clusters || [])}</div>
+            </div>
+            <div class="form-group full">
               <label class="form-label">Reset Password (optional — leave blank to keep existing)</label>
               <input id="euPass" type="password" class="input" placeholder="New password (min 8 chars)" />
             </div>
@@ -369,11 +399,13 @@ export async function renderUsers(ctx) {
         onMount: (dlg) => {
           dlg.querySelector('#euCancel').onclick = closeModal;
           dlg.querySelector('#euSave').onclick = async () => {
+            const allowed_clusters = [...dlg.querySelectorAll('.u-cluster-chk:checked')].map((el) => el.value);
             const body = {
               display_name: dlg.querySelector('#euDisplay').value.trim(),
               role: dlg.querySelector('#euRole').value,
               enabled: dlg.querySelector('#euEnabled').checked,
               password: dlg.querySelector('#euPass').value || null,
+              allowed_clusters,
             };
             try {
               await apiFetch(`/users/${encodeURIComponent(u.id)}`, { method: 'PUT', body });
@@ -401,4 +433,97 @@ export async function renderUsers(ctx) {
       }
     };
   });
+}
+
+// ---------------------------------------------------------------------------
+// Admin Security & Operations Audit Log View
+// ---------------------------------------------------------------------------
+
+export async function renderAudit(ctx) {
+  const { container, toast } = ctx;
+  let events = [];
+
+  container.innerHTML = `
+    <div class="toolbar">
+      <div class="toolbar-group">
+        <input id="auUser" class="input input-sm" style="width:160px" placeholder="Filter user..." />
+        <input id="auAction" class="input input-sm" style="width:180px" placeholder="Filter action/path..." />
+        <select id="auOutcome" class="select select-sm">
+          <option value="">All Outcomes</option>
+          <option value="success">Success</option>
+          <option value="denied">Denied (401/403)</option>
+          <option value="error">Error</option>
+        </select>
+        <button id="btnAuFilter" class="btn btn-sm">Filter</button>
+      </div>
+      <div class="toolbar-group">
+        <button id="btnAuExport" class="btn btn-secondary btn-sm">↓ Export JSON</button>
+        <button id="btnAuClear" class="btn btn-danger btn-sm">Clear Log</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-header"><h3 class="card-title" id="auCount">Audit Events</h3></div>
+      <div class="card-body no-pad table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Timestamp (UTC)</th>
+              <th>User</th>
+              <th>Role</th>
+              <th>Action</th>
+              <th>Cluster</th>
+              <th>Request</th>
+              <th>Outcome</th>
+            </tr>
+          </thead>
+          <tbody id="auRows"></tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  async function loadAudit() {
+    const params = new URLSearchParams({ limit: '250' });
+    const u = container.querySelector('#auUser').value.trim();
+    const a = container.querySelector('#auAction').value.trim();
+    const o = container.querySelector('#auOutcome').value;
+    if (u) params.set('username', u);
+    if (a) params.set('action', a);
+    if (o) params.set('outcome', o);
+
+    events = await apiFetch(`/audit?${params}`);
+    container.querySelector('#auCount').textContent = `Audit Events (${events.length})`;
+    container.querySelector('#auRows').innerHTML = events.map((e) => {
+      const cls = e.outcome === 'success' ? 'pill-ok' : e.outcome === 'denied' ? 'pill-err' : 'pill-warn';
+      return `
+        <tr>
+          <td class="mono muted" style="font-size:11.5px">${esc(formatTime(e.timestamp))}</td>
+          <td class="mono"><strong>${esc(e.username)}</strong></td>
+          <td><span class="pill pill-neutral">${esc(e.role)}</span></td>
+          <td class="mono">${esc(e.action)}</td>
+          <td class="mono muted">${e.cluster_id ? esc(e.cluster_id) : '—'}</td>
+          <td class="mono muted" style="font-size:11.5px; max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${esc(e.method)} ${esc(e.path)}</td>
+          <td><span class="pill ${cls}">${esc(e.outcome)} (${e.status_code})</span></td>
+        </tr>
+      `;
+    }).join('') || '<tr><td colspan="7" class="muted" style="text-align:center;padding:26px">No audit events recorded yet</td></tr>';
+  }
+
+  container.querySelector('#btnAuFilter').onclick = loadAudit;
+  container.querySelector('#btnAuExport').onclick = () => {
+    downloadFile('kafkaloom-audit-log.json', JSON.stringify(events, null, 2));
+    toast(`Exported ${events.length} audit event(s)`, 'ok');
+  };
+  container.querySelector('#btnAuClear').onclick = async () => {
+    if (!confirm('Permanently clear the audit log?')) return;
+    try {
+      await apiFetch('/audit', { method: 'DELETE' });
+      toast('Audit log cleared', 'ok');
+      loadAudit();
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  };
+
+  await loadAudit();
 }

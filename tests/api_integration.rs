@@ -5,9 +5,11 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use kafkaloom::api::{AppState, build_router};
+use kafkaloom::audit::AuditLogger;
 use kafkaloom::auth::AuthManager;
 use kafkaloom::config_store::ConfigStore;
 use kafkaloom::demo::DemoCluster;
+use kafkaloom::oidc::OidcManager;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -16,11 +18,16 @@ fn test_app_with_auth(read_only: bool, auth_enabled: bool) -> axum::Router {
     let tmp = std::env::temp_dir().join(format!("kafkaloom-test-{}.json", uuid::Uuid::new_v4()));
     let tmp_users =
         std::env::temp_dir().join(format!("kafkaloom-users-{}.json", uuid::Uuid::new_v4()));
+    let tmp_audit =
+        std::env::temp_dir().join(format!("kafkaloom-audit-{}.jsonl", uuid::Uuid::new_v4()));
     let store = ConfigStore::load_or_init(Some(tmp), true).expect("init store");
     let auth = AuthManager::load_or_init(auth_enabled, Some(tmp_users), None).expect("init auth");
+    let audit = AuditLogger::load_or_init(Some(tmp_audit)).expect("init audit");
     let state = Arc::new(AppState {
         store,
         auth,
+        audit,
+        oidc: OidcManager::new(None),
         demo: DemoCluster::new(),
         global_read_only: read_only,
     });
@@ -410,4 +417,102 @@ async fn test_user_auth_setup_login_rbac_and_logout() {
     assert_eq!(st, StatusCode::OK);
     let (st, _) = json_req_auth(&app, "GET", "/api/clusters", None, Some(&op_tok)).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // 8. Per-Cluster RBAC: user restricted to 'local-docker' cannot access 'demo-sandbox'
+    let (st, _) = json_req_auth(
+        &app,
+        "POST",
+        "/api/users",
+        Some(json!({
+            "username": "scoped_user",
+            "password": "ScopedPassword1!",
+            "role": "operator",
+            "allowed_clusters": ["local-docker"]
+        })),
+        Some(&admin_tok),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (_, login_scoped) = json_req(
+        &app,
+        "POST",
+        "/api/auth/login",
+        Some(json!({ "username": "scoped_user", "password": "ScopedPassword1!" })),
+    )
+    .await;
+    let scoped_tok = login_scoped["token"].as_str().unwrap();
+
+    let (st, scoped_clusters) =
+        json_req_auth(&app, "GET", "/api/clusters", None, Some(scoped_tok)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(scoped_clusters.as_array().unwrap().len(), 1);
+    assert_eq!(scoped_clusters[0]["id"], "local-docker");
+
+    let (st, _) = json_req_auth(
+        &app,
+        "GET",
+        "/api/clusters/demo-sandbox/overview",
+        None,
+        Some(scoped_tok),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 9. Audit Log captured logins, creations, and denied access attempts
+    let (st, audit_events) =
+        json_req_auth(&app, "GET", "/api/audit?limit=100", None, Some(&admin_tok)).await;
+    assert_eq!(st, StatusCode::OK);
+    let arr = audit_events.as_array().unwrap();
+    assert!(arr.len() >= 5);
+    assert!(arr.iter().any(|e| e["outcome"] == "denied"));
+    assert!(arr.iter().any(|e| e["action"] == "topic.create"));
+
+    // Non-admin cannot read Audit Log
+    let (st, _) = json_req_auth(&app, "GET", "/api/audit", None, Some(scoped_tok)).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn test_pii_masking_on_cluster_messages() {
+    let app = test_app(false);
+
+    // Enable PII masking on demo-sandbox
+    let (st, mut prof) = json_req(&app, "GET", "/api/clusters/demo-sandbox", None).await;
+    assert_eq!(st, StatusCode::OK);
+    prof["pii_masking"] = json!({
+        "enabled": true,
+        "mode": "partial",
+        "field_names": ["email", "customer_id"],
+        "mask_common_patterns": true
+    });
+    let (st, _) = json_req(&app, "PUT", "/api/clusters/demo-sandbox", Some(prof)).await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Produce a message with sensitive email and customer_id
+    let (st, _) = json_req(
+        &app,
+        "POST",
+        "/api/clusters/demo-sandbox/topics/users.profiles/messages",
+        Some(json!({
+            "partition": 0,
+            "key": "pii-1",
+            "value": "{\"customer_id\":\"cust-secret-9988\",\"email\":\"alice@example.com\",\"note\":\"ssn 123-45-6789\"}"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, msgs) = json_req(
+        &app,
+        "GET",
+        "/api/clusters/demo-sandbox/topics/users.profiles/messages?partition=0&key_filter=pii-1",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let v = msgs[0]["value"].as_str().unwrap();
+    assert!(!v.contains("alice@example.com"));
+    assert!(!v.contains("cust-secret-9988"));
+    assert!(!v.contains("123-45-6789"));
 }

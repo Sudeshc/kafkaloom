@@ -3,9 +3,11 @@
 
 use clap::Parser;
 use kafkaloom::api::{AppState, build_router};
-use kafkaloom::auth::AuthManager;
+use kafkaloom::audit::AuditLogger;
+use kafkaloom::auth::{AuthManager, UserRole};
 use kafkaloom::config_store::ConfigStore;
 use kafkaloom::demo::DemoCluster;
+use kafkaloom::oidc::{OidcConfig, OidcManager};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -34,6 +36,10 @@ struct Cli {
     #[arg(long, env = "KAFKALOOM_USERS")]
     users: Option<PathBuf>,
 
+    /// Path to JSONL audit log file
+    #[arg(long, env = "KAFKALOOM_AUDIT_LOG")]
+    audit_log: Option<PathBuf>,
+
     /// Disable user authentication (allow anonymous local access)
     #[arg(long, env = "KAFKALOOM_NO_AUTH", default_value_t = false)]
     no_auth: bool,
@@ -45,6 +51,38 @@ struct Cli {
     /// Bootstrap initial admin password on first run (min 8 chars)
     #[arg(long, env = "KAFKALOOM_ADMIN_PASSWORD")]
     admin_password: Option<String>,
+
+    /// OIDC SSO Issuer URL (e.g. https://accounts.google.com or https://myorg.okta.com)
+    #[arg(long, env = "KAFKALOOM_OIDC_ISSUER")]
+    oidc_issuer: Option<String>,
+
+    /// OIDC Client ID
+    #[arg(long, env = "KAFKALOOM_OIDC_CLIENT_ID")]
+    oidc_client_id: Option<String>,
+
+    /// OIDC Client Secret
+    #[arg(long, env = "KAFKALOOM_OIDC_CLIENT_SECRET")]
+    oidc_client_secret: Option<String>,
+
+    /// OIDC Callback Redirect URL (e.g. http://localhost:8080/api/auth/oidc/callback)
+    #[arg(long, env = "KAFKALOOM_OIDC_REDIRECT_URL")]
+    oidc_redirect_url: Option<String>,
+
+    /// OIDC Button Label (e.g. Okta, Microsoft Entra ID, Google)
+    #[arg(long, env = "KAFKALOOM_OIDC_PROVIDER_NAME", default_value = "SSO")]
+    oidc_provider_name: String,
+
+    /// Default role for newly provisioned OIDC users (viewer, operator, admin)
+    #[arg(long, env = "KAFKALOOM_OIDC_DEFAULT_ROLE", default_value = "viewer")]
+    oidc_default_role: String,
+
+    /// Comma-separated IdP group names mapped to Admin role
+    #[arg(long, env = "KAFKALOOM_OIDC_ADMIN_GROUPS", default_value = "")]
+    oidc_admin_groups: String,
+
+    /// Comma-separated IdP group names mapped to Operator role
+    #[arg(long, env = "KAFKALOOM_OIDC_OPERATOR_GROUPS", default_value = "")]
+    oidc_operator_groups: String,
 
     /// Open Kafkaloom automatically in your browser
     #[arg(long, env = "KAFKALOOM_OPEN", default_value_t = false)]
@@ -81,13 +119,56 @@ async fn main() -> anyhow::Result<()> {
         _ => None,
     };
     let auth = AuthManager::load_or_init(!cli.no_auth, cli.users, bootstrap_admin)?;
+    let audit = AuditLogger::load_or_init(cli.audit_log)?;
     let users_path = auth.users_path().display().to_string();
+    let audit_path = audit.path().display().to_string();
     let auth_enabled = auth.enabled;
     let setup_required = auth.setup_required().await;
+
+    let oidc_cfg = match (cli.oidc_issuer, cli.oidc_client_id, cli.oidc_client_secret) {
+        (Some(issuer), Some(cid), Some(csec))
+            if !issuer.trim().is_empty() && !cid.trim().is_empty() =>
+        {
+            let default_role = match cli.oidc_default_role.to_lowercase().as_str() {
+                "admin" => UserRole::Admin,
+                "operator" => UserRole::Operator,
+                _ => UserRole::Viewer,
+            };
+            let redirect_url = cli.oidc_redirect_url.unwrap_or_else(|| {
+                format!("http://{}:{}/api/auth/oidc/callback", cli.host, cli.port)
+            });
+            Some(OidcConfig {
+                provider_name: cli.oidc_provider_name,
+                issuer_url: issuer,
+                client_id: cid,
+                client_secret: csec,
+                redirect_url,
+                scopes: "openid profile email".into(),
+                default_role,
+                admin_groups: cli
+                    .oidc_admin_groups
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+                operator_groups: cli
+                    .oidc_operator_groups
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+            })
+        }
+        _ => None,
+    };
+    let oidc_enabled = oidc_cfg.is_some();
+    let oidc = OidcManager::new(oidc_cfg);
 
     let state = Arc::new(AppState {
         store,
         auth,
+        audit,
+        oidc,
         demo: DemoCluster::new(),
         global_read_only: cli.read_only,
     });
@@ -109,15 +190,17 @@ async fn main() -> anyhow::Result<()> {
     println!("  ╚══════════════════════════════════════════════════════════╝");
     println!("  • UI & API : {url}");
     println!("  • Config   : {config_path}");
+    println!("  • Audit    : {audit_path}");
     println!(
-        "  • Auth     : {}",
+        "  • Auth     : {}{}",
         if !auth_enabled {
             "Disabled (--no-auth)".to_string()
         } else if setup_required {
             format!("Enabled (first-run Admin setup on UI) · {users_path}")
         } else {
             format!("Enabled (RBAC) · {users_path}")
-        }
+        },
+        if oidc_enabled { " + OIDC SSO" } else { "" }
     );
     println!(
         "  • Mode     : {}",

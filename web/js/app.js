@@ -10,6 +10,7 @@ import {
   hideAuthGate,
   openChangePasswordModal,
   renderUsers,
+  renderAudit,
 } from './views-auth.js';
 
 const state = {
@@ -21,6 +22,7 @@ const state = {
   selectedGroup: null,
   globalReadOnly: false,
   authEnabled: false,
+  oidcInfo: { enabled: false, provider_name: '' },
   currentUser: null,
   cleanupFns: [],
 };
@@ -34,7 +36,8 @@ const VIEW_META = {
   schemas: ['Schema Registry', 'Avro, Protobuf & JSON Schema management, diff & compatibility'],
   connect: ['Kafka Connect', 'Distributed connectors, task lifecycle & error diagnostics'],
   clusters: ['Cluster Connections', 'Apache Kafka, Confluent, AWS MSK, Redpanda, Aiven, Event Hubs & more'],
-  users: ['Users & Access (RBAC)', 'Manage Kafkaloom accounts, roles (Admin / Operator / Viewer) & passwords'],
+  users: ['Users & Access (RBAC)', 'Manage Kafkaloom accounts, roles (Admin / Operator / Viewer) & cluster scope'],
+  audit: ['Audit Log', 'Security & operational trail of logins, mutations, and denied access attempts'],
 };
 
 const contentEl = document.getElementById('content');
@@ -47,6 +50,7 @@ const readOnlyPill = document.getElementById('readOnlyPill');
 const userControls = document.getElementById('userControls');
 const userChip = document.getElementById('userChip');
 const navUsers = document.getElementById('navUsers');
+const navAudit = document.getElementById('navAudit');
 const btnQuickAddCluster = document.getElementById('btnQuickAddCluster');
 const modalBackdrop = document.getElementById('modalBackdrop');
 const modalDialog = document.getElementById('modalDialog');
@@ -103,6 +107,7 @@ function isViewerUser() {
 function syncUserUi() {
   const admin = isAdminUser();
   navUsers.classList.toggle('hidden', !(state.authEnabled && admin));
+  navAudit.classList.toggle('hidden', !admin);
   btnQuickAddCluster.classList.toggle('hidden', !admin);
 
   if (state.authEnabled && state.currentUser) {
@@ -194,7 +199,7 @@ async function renderCurrentView() {
   syncHeader();
   const ctx = buildContext();
 
-  if (state.activeView !== 'clusters' && state.activeView !== 'users' && !ctx.clusterId) {
+  if (state.activeView !== 'clusters' && state.activeView !== 'users' && state.activeView !== 'audit' && !ctx.clusterId) {
     contentEl.innerHTML = `
       <div class="empty-box">
         <strong>No Kafka Clusters Configured</strong>
@@ -219,6 +224,7 @@ async function renderCurrentView() {
       case 'connect': await renderConnect(ctx); break;
       case 'clusters': await renderClusters(ctx); break;
       case 'users': await renderUsers(ctx); break;
+      case 'audit': await renderAudit(ctx); break;
     }
   } catch (err) {
     contentEl.innerHTML = `
@@ -266,6 +272,7 @@ function showLoginScreen(setupRequired = false) {
   closeModal();
   renderAuthGate({
     setupRequired,
+    oidc: state.oidcInfo,
     onAuthenticated: async (user) => {
       state.currentUser = user;
       state.activeView = 'overview';
@@ -344,6 +351,7 @@ async function init() {
     const authStatus = await apiFetch('/auth/status');
     state.authEnabled = !!authStatus.auth_enabled;
     state.currentUser = authStatus.user || null;
+    state.oidcInfo = authStatus.oidc || { enabled: false, provider_name: '' };
 
     if (state.authEnabled && !authStatus.authenticated) {
       showLoginScreen(!!authStatus.setup_required);

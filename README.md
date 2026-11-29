@@ -4,15 +4,13 @@
 
 ## Key Capabilities
 
-- **Application User Authentication & RBAC**
+- **Application User Authentication, OIDC SSO, Per-Cluster RBAC & Audit Logging**
   - Built-in user login with **PBKDF2-HMAC-SHA256** salted password hashing (210,000 iterations), constant-time verification, and `HttpOnly; SameSite=Lax` sliding 24-hour session cookies (plus `Authorization: Bearer` header support).
-  - Guided **First-Run Admin Setup** screen on initial launch (or headless bootstrap via `--admin-user` / `--admin-password` / `KAFKALOOM_ADMIN_*` env vars).
-  - Three RBAC roles:
-    - **Admin** — full access including User Management and Cluster Connection configuration.
-    - **Operator** — full operational read/write access (topics, produce, clear/purge messages, offset resets, configs, Schema Registry, Kafka Connect).
-    - **Viewer** — strictly read-only across all clusters and resources.
-  - Self-service **Change Password** (revokes other sessions) and an Admin **Users & Access** UI to create, edit, disable, reset passwords for, or delete users.
-  - Pass `--no-auth` (`KAFKALOOM_NO_AUTH=true`) if you prefer anonymous local-only access.
+  - **OIDC / SSO Login**: Connect Okta, Microsoft Entra ID, Google Workspace, Keycloak, or Auth0 via `--oidc-issuer`, `--oidc-client-id`, `--oidc-client-secret`, with automatic IdP group-to-role mapping.
+  - **Per-Cluster RBAC**: Restrict any `Operator` or `Viewer` account to specific clusters (`allowed_clusters`), enforced across both cluster listings and every API endpoint.
+  - **Audit Logging**: Persistent JSONL security & operations audit trail (`audit.jsonl`) capturing logins, denied attempts, user changes, topic mutations, purges, offset resets, ACL/quota updates, and Connect actions, with a filterable Admin UI + JSON export.
+  - Three RBAC roles: **Admin** (full control + users, connections & audit), **Operator** (read/write Kafka operations), and **Viewer** (strictly read-only).
+  - Pass `--no-auth` (`KAFKALOOM_NO_AUTH=true`) for anonymous local-only access.
 - **Multi-Provider Connections & Authentication**
   - First-class provider presets: Apache Kafka (KRaft & ZooKeeper), Confluent Cloud, Confluent Platform, AWS MSK, Redpanda, Aiven for Kafka, Azure Event Hubs, Upstash Kafka, Strimzi, Demo Sandbox, and Custom Kafka.
   - Native pure-Rust TLS / mTLS (custom CA, client cert & private key PEM, SNI override) via `rustls`.
@@ -27,7 +25,7 @@
   - Create/delete topics, expand partition counts, edit/reset dynamic topic configs, and **clear/purge topic messages** (all partitions, specific partitions, before a specific offset, or older than a chosen timestamp via `DeleteRecords`, with topic-name confirmation).
   - Browse messages from Latest, Earliest, Specific Offset, or Timestamp with key/value/header search filters.
   - **Live Tail** streaming over WebSocket.
-  - Payload inspector with JSON syntax highlighting, Raw Text, Hex Dump, Base64, and automatic Confluent Wire Format (`0x00` + Schema ID) detection with one-click Schema Registry lookup.
+  - **Avro Binary Decoding & PII Data Masking**: Automatic Confluent Wire Format (`0x00` + Schema ID) Avro binary-to-JSON decoding via Schema Registry (`apache-avro`), plus per-cluster configurable **PII Data Masking** (`partial`, `redact`, or `hash` modes for JSON fields & regex patterns like emails, SSNs, credit cards, and Bearer tokens).
   - Produce single or batch records (1–500) with custom keys (Kafka Murmur2 hash partitioning), headers, gzip/snappy compression, and optional Confluent Schema ID wire framing.
   - Export filtered messages to **JSON** or **CSV**.
 - **Consumer Groups & Offset Management**

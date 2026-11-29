@@ -1,0 +1,51 @@
+<!-- Copyright (c) 2026 Sudesh -->
+<!-- SPDX-License-Identifier: MIT -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Kafkaloom"
+    Manufacturer="Sudesh"
+    Version="0.1.0.0"
+    UpgradeCode="8F29A6D4-6A8E-4E21-9D3B-4A7C88E2B901"
+    Scope="perUser">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Kafkaloom is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="Kafkaloom">
+        <Component Id="MainExecutable" Guid="B74A22C1-903D-4F10-A86E-31C4F60E5211">
+          <File Id="KafkaloomExe" Source="$(var.BinPath)" KeyPath="yes" />
+          <Environment Id="PathEnv" Name="PATH" Value="[INSTALLFOLDER]" Permanent="no" Part="last" Action="set" System="no" />
+        </Component>
+        <Component Id="DocsAndScripts" Guid="3C62D4E9-5501-4B83-B945-7728162E09D4">
+          <File Source="LICENSE" />
+          <File Source="README.md" />
+          <File Source="launch-desktop.ps1" />
+          <File Source="docker-compose.yml" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Kafkaloom">
+        <Component Id="StartMenuShortcut" Guid="6F19C3B0-14E2-4A98-8F03-52A4D880E27A">
+          <Shortcut
+            Id="KafkaloomShortcut"
+            Name="Kafkaloom"
+            Description="Kafkaloom Kafka Cluster Management Studio"
+            Target="[INSTALLFOLDER]kafkaloom.exe"
+            Arguments="--desktop"
+            WorkingDirectory="INSTALLFOLDER" />
+          <RemoveFolder Id="CleanUpShortcutFolder" On="uninstall" />
+          <RegistryValue Root="HKCU" Key="Software\Sudesh\Kafkaloom" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="Kafkaloom" Level="1">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="DocsAndScripts" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>

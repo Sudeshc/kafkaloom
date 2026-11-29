@@ -162,6 +162,31 @@ pub struct ClusterProfile {
     pub request_timeout_ms: u64,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub pii_masking: PiiMaskingConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PiiMaskingConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Optional custom field names (case-insensitive) to mask in JSON payloads.
+    #[serde(default)]
+    pub field_names: Vec<String>,
+    /// Masking mode: "redact", "partial", or "hash".
+    #[serde(default = "default_mask_mode")]
+    pub mode: String,
+    /// Also mask emails, SSNs, credit cards, and Bearer tokens via regex.
+    #[serde(default = "default_true")]
+    pub mask_common_patterns: bool,
+}
+
+fn default_mask_mode() -> String {
+    "partial".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_timeout_ms() -> u64 {
