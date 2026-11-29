@@ -1,0 +1,126 @@
+<!-- Copyright (c) 2026 Sudesh -->
+<!-- SPDX-License-Identifier: MIT -->
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kafkaloom — Kafka Cluster Management Studio</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%236366f1'/%3E%3Cstop offset='1' stop-color='%2306b6d4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Ccircle cx='11' cy='10' r='3' fill='white'/%3E%3Ccircle cx='22' cy='10' r='3' fill='white'/%3E%3Ccircle cx='11' cy='22' r='3' fill='white'/%3E%3Ccircle cx='22' cy='22' r='3' fill='white'/%3E%3Cpath d='M11 13v6M22 13v6M13.5 11.5l6 9M19.5 11.5l-6 9' stroke='white' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="28" height="28">
+            <defs>
+              <linearGradient id="klg" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#6366f1"/>
+                <stop offset="1" stop-color="#06b6d4"/>
+              </linearGradient>
+            </defs>
+            <rect width="32" height="32" rx="8" fill="url(#klg)"/>
+            <circle cx="10.5" cy="10" r="2.8" fill="#fff"/>
+            <circle cx="21.5" cy="10" r="2.8" fill="#fff"/>
+            <circle cx="10.5" cy="22" r="2.8" fill="#fff"/>
+            <circle cx="21.5" cy="22" r="2.8" fill="#fff"/>
+            <path d="M10.5 12.8v6.4M21.5 12.8v6.4M12.8 11.8l6.4 8.4M19.2 11.8l-6.4 8.4" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-name">Kafkaloom</div>
+          <div class="brand-sub">Cluster Studio</div>
+        </div>
+      </div>
+
+      <!-- Active Cluster Selector -->
+      <div class="cluster-picker">
+        <label class="picker-label" for="clusterSelect">Active Cluster</label>
+        <div class="picker-row">
+          <select id="clusterSelect" class="select"></select>
+          <button id="btnQuickAddCluster" class="btn btn-icon" title="Add Cluster Connection">+</button>
+        </div>
+        <div id="clusterMetaBadge" class="cluster-meta-badge"></div>
+      </div>
+
+      <!-- Navigation -->
+      <nav class="nav" id="mainNav">
+        <div class="nav-section">Cluster</div>
+        <button class="nav-item active" data-view="overview">
+          <span class="nav-ic">◈</span><span>Overview</span>
+        </button>
+        <button class="nav-item" data-view="brokers">
+          <span class="nav-ic">⬡</span><span>Brokers &amp; Maintenance</span>
+        </button>
+        <button class="nav-item" data-view="topics">
+          <span class="nav-ic">▤</span><span>Topics &amp; Messages</span>
+        </button>
+        <button class="nav-item" data-view="groups">
+          <span class="nav-ic">⇄</span><span>Consumer Groups</span>
+        </button>
+
+        <div class="nav-section">Governance &amp; Ecosystem</div>
+        <button class="nav-item" data-view="security">
+          <span class="nav-ic">⛨</span><span>ACLs &amp; Quotas</span>
+        </button>
+        <button class="nav-item" data-view="schemas">
+          <span class="nav-ic">{ }</span><span>Schema Registry</span>
+        </button>
+        <button class="nav-item" data-view="connect">
+          <span class="nav-ic">⚡</span><span>Kafka Connect</span>
+        </button>
+
+        <div class="nav-section">Workspace</div>
+        <button class="nav-item" data-view="clusters">
+          <span class="nav-ic">⚙</span><span>Connections</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <span id="appVersion" class="muted mono">v0.1.0</span>
+        <span class="muted">MIT · Pure Rust</span>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 id="viewTitle" class="view-title">Cluster Overview</h1>
+          <span id="viewSubtitle" class="view-subtitle"></span>
+        </div>
+        <div class="topbar-right">
+          <span id="readOnlyPill" class="pill pill-warn hidden">READ-ONLY</span>
+          <span id="providerPill" class="pill pill-accent"></span>
+          <button id="btnRefresh" class="btn btn-secondary btn-sm" title="Refresh (R)">↻ Refresh</button>
+          <button id="btnTheme" class="btn btn-icon" title="Toggle Dark/Light Theme">◐</button>
+        </div>
+      </header>
+
+      <main id="content" class="content">
+        <div class="loading-box"><div class="spinner"></div><span>Initializing Kafkaloom...</span></div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Modal Portal -->
+  <div id="modalBackdrop" class="modal-backdrop hidden">
+    <div id="modalDialog" class="modal-dialog" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h2 id="modalTitle">Modal</h2>
+        <button id="modalClose" class="btn btn-icon">✕</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+      <div id="modalFooter" class="modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

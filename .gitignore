@@ -1,0 +1,9 @@
+# Copyright (c) 2026 Sudesh
+# SPDX-License-Identifier: MIT
+
+/target
+**/*.rs.bk
+*.pdb
+.env
+.kafkaloom-data/
+clusters.local.json
