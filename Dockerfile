@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Sudesh
 # SPDX-License-Identifier: MIT
 
-FROM rust:1.86-slim-bookworm AS builder
+FROM rust:1-slim-bookworm AS builder
 
 WORKDIR /app
 COPY Cargo.toml Cargo.lock* ./
