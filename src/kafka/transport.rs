@@ -104,22 +104,18 @@ impl BrokerConn {
         req.client_software_name = StrBytes::from_static_str("kafkaloom");
         req.client_software_version = StrBytes::from_static_str(env!("CARGO_PKG_VERSION"));
 
-        // Try ApiVersions v3 first; if broker returns UNSUPPORTED_VERSION (35), fall back to v0.
-        let resp = match self.send_api_versions(3, &req).await {
-            Ok(r) if r.error_code == 0 => r,
-            Ok(r) if r.error_code == ResponseError::UnsupportedVersion.code() => {
+        // Try ApiVersions v3 first; if broker explicitly returns UNSUPPORTED_VERSION (35), fall back to v0.
+        let resp = match self.send_api_versions(3, &req).await? {
+            r if r.error_code == 0 => r,
+            r if r.error_code == ResponseError::UnsupportedVersion.code() => {
                 self.send_api_versions(0, &ApiVersionsRequest::default())
                     .await?
             }
-            Ok(r) => {
+            r => {
                 return Err(AppError::Kafka(format!(
                     "ApiVersions returned error code {}",
                     r.error_code
                 )));
-            }
-            Err(_) => {
-                self.send_api_versions(0, &ApiVersionsRequest::default())
-                    .await?
             }
         };
 

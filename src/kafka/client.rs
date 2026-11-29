@@ -1369,7 +1369,7 @@ impl KafkaClient {
                 producer_epoch: NO_PRODUCER_EPOCH,
                 timestamp_type: TimestampType::Creation,
                 offset: i as i64,
-                sequence: NO_SEQUENCE,
+                sequence: NO_SEQUENCE.wrapping_add(i as i32),
                 timestamp: now_ms,
                 key: key_bytes.clone(),
                 value: val_bytes.clone(),
