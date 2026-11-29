@@ -804,7 +804,14 @@ export async function renderConnect(ctx) {
       return;
     }
 
+    const isDemo = ctx.profile?.provider === 'demo';
     container.innerHTML = `
+      ${isDemo ? `
+        <div class="info-banner">
+          <strong>Demo Sandbox (Simulated Data):</strong> These connectors and error traces are pre-seeded sample data for testing the UI.
+          Click <strong>↻ Restart Task</strong> on any failed task to test recovery, or switch to a real cluster in the sidebar.
+        </div>
+      ` : ''}
       <div class="toolbar">
         <div class="toolbar-group">
           <select id="kcSelect" class="select select-sm">
@@ -841,17 +848,17 @@ export async function renderConnect(ctx) {
             </div>
             <div class="card-body no-pad table-wrap">
               <table>
-                <thead><tr><th>Task ID</th><th>State</th><th>Worker</th><th>Error Trace</th><th></th></tr></thead>
+                <thead><tr><th style="width:95px">Task ID</th><th style="width:110px">State</th><th style="width:130px">Actions</th><th style="width:190px">Worker</th><th>Error Trace</th></tr></thead>
                 <tbody>
                   ${c.tasks.map((t) => `
                     <tr>
                       <td class="mono">Task #${t.id}</td>
                       <td><span class="pill ${t.state === 'RUNNING' ? 'pill-ok' : t.state === 'PAUSED' ? 'pill-warn' : 'pill-err'}">${esc(t.state)}</span></td>
-                      <td class="mono muted">${esc(t.worker_id)}</td>
-                      <td>${t.trace ? `<pre class="code-block" style="max-height:110px;color:var(--red)">${esc(t.trace)}</pre>` : '<span class="muted">—</span>'}</td>
-                      <td style="text-align:right">
-                        ${!readOnly ? `<button class="btn btn-secondary btn-xs kc-rtask" data-c="${esc(c.name)}" data-t="${t.id}">↻ Restart Task</button>` : ''}
+                      <td>
+                        ${!readOnly ? `<button class="btn ${t.state === 'FAILED' ? 'btn-success' : 'btn-secondary'} btn-xs kc-rtask" data-c="${esc(c.name)}" data-t="${t.id}">↻ Restart Task</button>` : '<span class="muted">Read-only</span>'}
                       </td>
+                      <td class="mono muted">${esc(t.worker_id)}</td>
+                      <td>${t.trace ? `<pre class="code-block" style="max-height:110px;max-width:560px;overflow-wrap:anywhere;color:var(--red)">${esc(t.trace)}</pre>` : '<span class="muted">—</span>'}</td>
                     </tr>
                   `).join('') || '<tr><td colspan="5" class="muted" style="text-align:center;padding:14px">No tasks assigned</td></tr>'}
                 </tbody>
