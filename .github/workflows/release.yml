@@ -29,11 +29,15 @@ jobs:
             target: x86_64-unknown-linux-gnu
             artifact: kafkaloom-linux-x86_64
             ext: ""
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            artifact: kafkaloom-linux-arm64
+            ext: ""
           - os: macos-latest
             target: aarch64-apple-darwin
             artifact: kafkaloom-macos-arm64
             ext: ""
-          - os: macos-13
+          - os: macos-latest
             target: x86_64-apple-darwin
             artifact: kafkaloom-macos-x86_64
             ext: ""
